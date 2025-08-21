@@ -1,0 +1,240 @@
+from __future__ import annotations
+import json
+from typing import Dict, Any, Tuple, List
+
+# ---------------------------
+# Data Structures & Typing
+# ---------------------------
+
+# Inventory structure:
+# {
+#   "flour": {"quantity": 10.0, "unit": "kg"},
+#   "sugar": {"quantity": 5.0, "unit": "kg"}
+# }
+Inventory = Dict[str, Dict[str, Any]]
+
+DATA_FILE = "inventory.json"
+
+
+# ---------------------------
+# Utility Functions
+# ---------------------------
+
+def normalise_name(name: str) -> str:
+    """Normalise ingredient names to a consistent key (lowercased, trimmed)."""
+    return name.strip().lower()
+
+
+# ---------------------------
+# Persistence Layer
+# ---------------------------
+
+def load_inventory(filepath: str = DATA_FILE) -> Inventory:
+    """
+    Load inventory from JSON file.
+    If file does not exist or is corrupt, return an empty dict.
+    Includes sanity checks to avoid invalid data.
+    """
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        inv: Inventory = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                key = normalise_name(k)
+                if (
+                    isinstance(v, dict) and
+                    isinstance(v.get("quantity"), (int, float)) and
+                    v.get("quantity", 0) >= 0 and
+                    isinstance(v.get("unit"), str) and v.get("unit", "").strip() != ""
+                ):
+                    inv[key] = {"quantity": float(v["quantity"]), "unit": v["unit"].strip()}
+        return inv
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def save_inventory(inventory: Inventory, filepath: str = DATA_FILE) -> None:
+    """Save inventory as pretty-printed JSON."""
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(inventory, f, indent=2, ensure_ascii=False, sort_keys=True)
+
+
+# ---------------------------
+# Core Features
+# ---------------------------
+
+def add_ingredient(inventory: Inventory, name: str, quantity: float, unit: str) -> str:
+    """
+    Add a new ingredient or increase quantity for an existing one.
+    Validation:
+      - name non-empty, unit non-empty
+      - quantity is a number >= 0
+      - unit consistency: existing vs. new
+    """
+    key = normalise_name(name)
+    unit_clean = unit.strip()
+
+    if not key:
+        return "Error: Ingredient name cannot be empty."
+    if not unit_clean:
+        return "Error: Unit cannot be empty (e.g., kg, g, L)."
+
+    try:
+        q = float(quantity)
+    except (TypeError, ValueError):
+        return "Error: Quantity must be a number >= 0."
+    if q < 0:
+        return "Error: Quantity must be >= 0."
+
+    if key in inventory:
+        existing = inventory[key]
+        if existing.get("unit") != unit_clean:
+            return (f"Error: Unit mismatch for '{key}' "
+                    f"(existing: {existing.get('unit')}, new: {unit_clean}).")
+        existing["quantity"] = float(existing.get("quantity", 0)) + q
+        return f"Updated '{key}': now {existing['quantity']} {existing['unit']}."
+    else:
+        inventory[key] = {"quantity": q, "unit": unit_clean}
+        return f"Added '{key}' with {q} {unit_clean}."
+
+
+def list_ingredients(inventory: Inventory) -> str:
+    """Return a formatted list of all ingredients and their quantities."""
+    if not inventory:
+        return "No ingredients found."
+    lines: List[str] = ["Current ingredients:"]
+    for name in sorted(inventory.keys()):
+        item = inventory[name]
+        lines.append(f" - {name}: {item.get('quantity', 0)} {item.get('unit', '')}")
+    return "\n".join(lines)
+
+
+def update_quantity(inventory: Inventory, name: str, used: float) -> str:
+    """
+    Subtract a used amount from an existing ingredient.
+    Validation:
+      - ingredient exists
+      - used is a number > 0
+      - cannot reduce below zero
+    """
+    key = normalise_name(name)
+    if key not in inventory:
+        return f"Error: '{name}' not found."
+
+    try:
+        used_val = float(used)
+    except (TypeError, ValueError):
+        return "Error: Used amount must be a number > 0."
+    if used_val <= 0:
+        return "Error: Used amount must be > 0."
+
+    current = float(inventory[key].get("quantity", 0))
+    if current - used_val < 0:
+        return f"Error: Cannot reduce below zero (current: {current})."
+
+    inventory[key]["quantity"] = current - used_val
+    return f"Updated '{key}': now {inventory[key]['quantity']} {inventory[key]['unit']}."
+
+
+def find_ingredient(inventory: Inventory, query: str, allow_partial: bool = False) -> str:
+    """Find an ingredient by exact key or, if enabled, by partial match."""
+    key = normalise_name(query)
+    if key in inventory:
+        item = inventory[key]
+        return f"{key}: {item.get('quantity', 0)} {item.get('unit', '')}"
+
+    if allow_partial:
+        matches = [k for k in inventory.keys() if key in k]
+        if matches:
+            lines = ["Matches:"]
+            for m in matches:
+                item = inventory[m]
+                lines.append(f" - {m}: {item.get('quantity', 0)} {item.get('unit', '')}")
+            return "\n".join(lines)
+
+    return f"'{query}' not found."
+
+
+# ---------------------------
+# Console UI Helpers
+# ---------------------------
+
+def prompt_nonempty(prompt_text: str) -> str:
+    """Prompt for non-empty input."""
+    while True:
+        val = input(prompt_text).strip()
+        if val:
+            return val
+        print("Input cannot be empty. Please try again.")
+
+
+def prompt_float(prompt_text: str, *, allow_zero: bool = True, positive_only: bool = False) -> float:
+    """Prompt for a float with constraints."""
+    while True:
+        raw = input(prompt_text).strip()
+        try:
+            val = float(raw)
+        except ValueError:
+            print("Please enter a valid number.")
+            continue
+
+        if not allow_zero and val == 0:
+            print("Value cannot be 0. Please try again.")
+            continue
+        if positive_only and val <= 0:
+            print("Value must be > 0. Please try again.")
+            continue
+        if val < 0:
+            print("Value must be >= 0. Please try again.")
+            continue
+        return val
+
+
+def main_menu() -> None:
+    """Main loop for the console-based inventory system."""
+    inventory = load_inventory(DATA_FILE)
+    print("Sweet Surrender Bakery â€” Inventory System")
+    print("(Data file:", DATA_FILE, ")")
+
+    while True:
+        print("\nMenu")
+        print("  1) Add new ingredient")
+        print("  2) List all ingredients")
+        print("  3) Update ingredient quantity (subtract used)")
+        print("  4) Search ingredient")
+        print("  5) Save & Exit")
+
+        choice = input("Choose an option (1-5): ").strip()
+        if choice == "1":
+            name = prompt_nonempty("Ingredient name: ")
+            qty = prompt_float("Quantity (>= 0): ", allow_zero=True, positive_only=False)
+            unit = prompt_nonempty("Unit (e.g., kg, g, L): ")
+            print(add_ingredient(inventory, name, qty, unit))
+
+        elif choice == "2":
+            print(list_ingredients(inventory))
+
+        elif choice == "3":
+            name = prompt_nonempty("Ingredient name to update: ")
+            used = prompt_float("Amount used (> 0): ", allow_zero=False, positive_only=True)
+            print(update_quantity(inventory, name, used))
+
+        elif choice == "4":
+            term = prompt_nonempty("Search term: ")
+            partial = input("Allow partial matches? (y/N): ").strip().lower() == "y"
+            print(find_ingredient(inventory, term, allow_partial=partial))
+
+        elif choice == "5":
+            save_inventory(inventory, DATA_FILE)
+            print("Inventory saved. Goodbye!")
+            break
+
+        else:
+            print("Invalid choice. Please enter a number from 1 to 5.")
+
+
+if __name__ == "__main__":
+    main_menu()
